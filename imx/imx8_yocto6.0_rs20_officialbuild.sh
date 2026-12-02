@@ -17,14 +17,14 @@ declare -g KERNEL_VERSION="${VERSION_KERNEL:-${KERNEL_VERSION:-6.6.36}}"
 declare -g SDK_VERSION="${VERSION_SDK:-${SDK_VERSION:-6.0}}"
 declare -g VERSION_TYPE="${VERSION_TYPE:-}"
 declare -g VERSION_FIXED="${VERSION_FIXED:-${REBUILD_LAST_VERSION:-false}}"
-declare -g PROJECT_LIST="${BUILD_PROJECT:-${PROJECT_LIST:-}}"
+declare -g PROJECT="${PROJECT:-}"
+declare -g PROJECT_LIST="${PROJECT_LIST:-}"
 declare -g YOCTO_DISTRO="${YOCTO_DISTRO:-fsl-imx-xwayland}"
 declare -g YOCTO_IMAGE="${YOCTO_IMAGE:-imx-image-full}"
 
 declare -g VERSION_K="" VERSION_M="" VERSION_P=""
 declare -g VERSION_K_LAST="" VERSION_M_LAST="" VERSION_P_LAST=""
 declare -g ADV_VERSION=""
-declare -g PROJECT=""
 declare -g MACHINE_NAME=""
 declare -g RAM_SIZE="all" STORAGE="all"
 declare -g FIRST_PROJECT="true"
@@ -38,7 +38,7 @@ readonly REQUIRED_VARS=(
     "DATE" "STORED"
     "SDK_VERSION" "OS_DISTRO" "CHIP_NAME"
     "VERSION_TYPE" "VERSION_FIXED"
-    "PROJECT_LIST"
+    "PROJECT" "PROJECT_LIST"
 )
 
 function get_timestamp() { date '+%Y-%m-%d %H:%M:%S'; }
@@ -86,6 +86,15 @@ function create_root_dir() {
     local target_dir="$CURR_PATH/$ROOT_DIR"
     mkdir -p "$target_dir"
     safe_cd "$target_dir"
+}
+
+function get_first_project() {
+    local idx=0
+    for _ in $PROJECT_LIST; do
+        ((idx++)) || true
+    done
+    [[ $idx -gt 1 ]] && FIRST_PROJECT="false" || FIRST_PROJECT="true"
+    log_info "First project flag: $FIRST_PROJECT (PROJECT=$PROJECT)"
 }
 
 function get_source_code() {
@@ -188,8 +197,14 @@ function build_linux_images() {
     MACHINE="$MACHINE_NAME" DISTRO="$YOCTO_DISTRO" EULA=1 source ./imx-setup-release.sh -b "$BUILD_DIR"
     set -u
 
-    if ! bitbake-layers show-layers | grep -q "meta-advantech-nxp"; then
-        bitbake-layers add-layer ../sources/meta-advantech-nxp
+    local adv_layer_dir
+    adv_layer_dir=$(find ../sources/meta-advantech-nxp -maxdepth 3 -name "layer.conf" -exec dirname {} \; 2>/dev/null | xargs -r dirname | head -n 1)
+    if [[ -z "$adv_layer_dir" ]]; then
+        log_error "No conf/layer.conf found under ../sources/meta-advantech-nxp! Check if repo manifest synced it properly."
+        return 1
+    fi
+    if ! bitbake-layers show-layers | grep -q "$(basename "$adv_layer_dir")"; then
+        bitbake-layers add-layer "$adv_layer_dir"
     fi
 
     if ! grep -q "ADV_IMAGE_VERSION" conf/local.conf; then
@@ -271,13 +286,10 @@ function commit_tag() {
 function main() {
     validate_environment
     create_root_dir
-    for proj in $PROJECT_LIST; do
-        PROJECT="$proj"
-        for step in get_source_code get_adv_version init_global_variable dump_global_variable create_output_dir generate_oeminfo build_linux_images prepare_image_package copy_image_to_storage copy_manifest_to_storage commit_manifest_and_version commit_tag; do
-            echo "[ADV][$PROJECT] === Step: $step ==="
-            "$step"
-        done
-        FIRST_PROJECT="false"
+    get_first_project
+    for step in get_source_code get_adv_version init_global_variable dump_global_variable create_output_dir generate_oeminfo build_linux_images prepare_image_package copy_image_to_storage copy_manifest_to_storage commit_manifest_and_version commit_tag; do
+        echo "[ADV][$PROJECT] === Step: $step ==="
+        "$step"
     done
     log_success "All Yocto projects built successfully!"
 }

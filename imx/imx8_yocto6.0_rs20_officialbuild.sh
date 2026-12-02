@@ -31,7 +31,7 @@ declare -g FIRST_PROJECT="true"
 declare -g CURR_PATH="$PWD"
 declare -g ROOT_DIR="${OS_DISTRO}_${DATE}"
 declare -g YOCTO_DIR="yocto_bsp"
-declare -g META_ADV_DIR="sources/meta-advantech-nxp"
+declare -g META_ADV_DIR="sources/meta-advantech"
 
 readonly REQUIRED_VARS=(
     "BSP_URL" "BSP_BRANCH" "BSP_XML"
@@ -198,9 +198,9 @@ function build_linux_images() {
     set -u
 
     local adv_layer_dir
-    adv_layer_dir=$(find ../sources/meta-advantech-nxp -maxdepth 3 -name "layer.conf" -exec dirname {} \; 2>/dev/null | xargs -r dirname | head -n 1)
+    adv_layer_dir=$(find ../sources/meta-advantech -maxdepth 3 -name "layer.conf" -exec dirname {} \; 2>/dev/null | xargs -r dirname | head -n 1)
     if [[ -z "$adv_layer_dir" ]]; then
-        log_error "No conf/layer.conf found under ../sources/meta-advantech-nxp! Check if repo manifest synced it properly."
+        log_error "No conf/layer.conf found under ../sources/meta-advantech! Check if repo manifest synced it properly."
         return 1
     fi
     if ! bitbake-layers show-layers | grep -q "$(basename "$adv_layer_dir")"; then

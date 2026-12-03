@@ -26,6 +26,7 @@ declare -g VERSION_K="" VERSION_M="" VERSION_P=""
 declare -g VERSION_K_LAST="" VERSION_M_LAST="" VERSION_P_LAST=""
 declare -g ADV_VERSION=""
 declare -g MACHINE_NAME=""
+declare -g BUILD_DIR=""
 declare -g RAM_SIZE="all" STORAGE="all"
 declare -g FIRST_PROJECT="true"
 declare -g CURR_PATH="$PWD"
@@ -223,17 +224,17 @@ function generate_md5() {
 
 function prepare_image_package() {
     safe_cd "$CURR_PATH"
-    local deploy_dir="$CURR_PATH/$ROOT_DIR/$YOCTO_DIR/$BUILD_DIR/tmp/deploy/images/$MACHINE_NAME"
-    local wic_zst="$deploy_dir/${YOCTO_IMAGE}-${MACHINE_NAME}.wic.zst"
-    local wic_raw="$deploy_dir/${YOCTO_IMAGE}-${MACHINE_NAME}.wic"
+    local deploy_dir="$CURR_PATH/$ROOT_DIR/$YOCTO_DIR/build_${PROJECT}/tmp/deploy/images/$MACHINE_NAME"
+    local img_file
+    img_file=$(find -L "$deploy_dir" -maxdepth 1 -type f \( -name "${YOCTO_IMAGE}-${MACHINE_NAME}*.wic.zst" -o -name "${YOCTO_IMAGE}-${MACHINE_NAME}*.wic.bz2" -o -name "${YOCTO_IMAGE}-${MACHINE_NAME}*.wic" \) | head -n 1)
 
     rm -rf "$VER_IMAGE" && mkdir -p "$VER_IMAGE"
-    if [[ -f "$wic_zst" ]]; then
-        cp -L "$wic_zst" "$VER_IMAGE/${VER_IMAGE_WIC}.zst"
-        generate_md5 "$VER_IMAGE/${VER_IMAGE_WIC}.zst"
-    elif [[ -f "$wic_raw" ]]; then
-        cp -L "$wic_raw" "$VER_IMAGE/${VER_IMAGE_WIC}"
-        generate_md5 "$VER_IMAGE/${VER_IMAGE_WIC}"
+    if [[ -n "$img_file" && -f "$img_file" ]]; then
+        local ext="${img_file##*.wic}"
+        local target_name="${VER_IMAGE_WIC}${ext}"
+        log_info "Found deployed image: $img_file -> $target_name"
+        cp -L "$img_file" "$VER_IMAGE/$target_name"
+        generate_md5 "$VER_IMAGE/$target_name"
     else
         log_error "Deployed Yocto image not found in $deploy_dir"
         return 1

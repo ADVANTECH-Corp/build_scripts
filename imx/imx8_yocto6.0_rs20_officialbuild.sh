@@ -256,6 +256,18 @@ function copy_manifest_to_storage() {
     repo manifest -r -o "$OUTPUT_DIR/${PROJECT}/others/${VER_TAG}_manifest.xml"
 }
 
+function safe_git_push() {
+    local remote_server="$1"
+    local refspec="$2"
+    local git_token="${PUB_GIT_AZURE_TOKEN:-${SYSTEM_ACCESSTOKEN:-}}"
+    if [[ -n "$git_token" ]]; then
+        local b64_token=$(printf ":%s" "$git_token" | base64 -w 0)
+        git -c http.extraheader="AUTHORIZATION: Basic ${b64_token}" push "$remote_server" "$refspec"
+    else
+        git push "$remote_server" "$refspec"
+    fi
+}
+
 function commit_manifest_and_version() {
     safe_cd "$CURR_PATH/$ROOT_DIR/$YOCTO_DIR/$META_ADV_DIR"
     if [[ "${VERSION_FIXED}" == "false" ]]; then
@@ -265,7 +277,7 @@ function commit_manifest_and_version() {
     fi
     local remote_server=$(git remote -v | grep push | awk '{print $1}' | head -1)
     if git commit -m "[Official Release] ${VER_TAG}"; then
-        git push "$remote_server" HEAD:"$BSP_BRANCH"
+        safe_git_push "$remote_server" "HEAD:$BSP_BRANCH"
     fi
 }
 
@@ -276,19 +288,39 @@ function commit_tag() {
         local suffix=$(($(git tag -l "${VER_TAG}_old*" | wc -l) + 1))
         local new_tag="${VER_TAG}_old_$(printf "%03d" "$suffix")"
         git tag -a "$new_tag" "$(git rev-parse "$VER_TAG^{}")" -m "[Renamed] Original tag: $VER_TAG"
-        git push "$remote_server" "$new_tag"
+        safe_git_push "$remote_server" "$new_tag"
         git tag -d "$VER_TAG"
-        git push "$remote_server" --delete "$VER_TAG" || true
+        safe_git_push "$remote_server" ":$VER_TAG" || true
     fi
     git tag -a "$VER_TAG" -m "[Official Release] $VER_TAG"
-    git push "$remote_server" "$VER_TAG"
+    safe_git_push "$remote_server" "$VER_TAG"
+}
+
+function upload_to_azure_blob() {
+    log_info "Uploading build artifacts to Azure Blob Storage..."
+    safe_cd "$CURR_PATH"
+    local blob_root="${PUB_BLOB_OFFICIAL_BUILD_ROOT:-${PUB_BLOB_AIM_LINUX_RELEASE_BUILD_ROOT:-}}"
+    local blob_token="${PUB_BLOB_OFFICIAL_BUILD_ROOT_TOKEN:-${PUB_BLOB_AIM_LINUX_RELEASE_BUILD_ROOT_TOKEN:-}}"
+    if [[ -z "$blob_root" || -z "$blob_token" ]]; then
+        log_warning "Azure Blob URL or Token not set, skipping upload"
+        return 0
+    fi
+    [[ "$blob_token" != \?* ]] && blob_token="?${blob_token}"
+    local dest_url="${blob_root}/${CHIP_NAME}/${OS_DISTRO}/${DATE}/v${SDK_VERSION}.${ADV_VERSION}${blob_token}"
+    if command -v azcopy >/dev/null 2>&1; then
+        azcopy copy "${OUTPUT_DIR}/${PROJECT}" "$dest_url" --recursive=true
+        log_success "Uploaded to Azure Blob successfully"
+    else
+        log_error "azcopy command not found!"
+        return 1
+    fi
 }
 
 function main() {
     validate_environment
     create_root_dir
     get_first_project
-    for step in get_source_code get_adv_version init_global_variable dump_global_variable create_output_dir generate_oeminfo build_linux_images prepare_image_package copy_image_to_storage copy_manifest_to_storage commit_manifest_and_version commit_tag; do
+    for step in get_source_code get_adv_version init_global_variable dump_global_variable create_output_dir generate_oeminfo build_linux_images prepare_image_package copy_image_to_storage copy_manifest_to_storage commit_manifest_and_version commit_tag upload_to_azure_blob; do
         echo "[ADV][$PROJECT] === Step: $step ==="
         "$step"
     done

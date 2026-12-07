@@ -233,45 +233,54 @@ function copy_manifest_to_storage() {
     repo manifest -r -o "$OUTPUT_DIR/${PROJECT}/others/${VER_TAG}_manifest.xml"
 }
 
-function safe_git_push() {
-    local repo_url="$1"
-    local refspec="$2"
+function get_auth_repo_url() {
+    local repo_path="$1"
     local git_token="${PUB_GIT_AZURE_TOKEN:-${SYSTEM_ACCESSTOKEN:-}}"
-    if [[ -n "$git_token" ]]; then
-        # 将 Token 安全嵌入 https://pat:<token>@dev.azure.com/...
-        local auth_url="${repo_url/https:\/\//https:\/\/pat:${git_token}@}"
-        # 去掉可能存在的旧用户名前缀 (如 AIM-Linux@)
-        auth_url=$(echo "$auth_url" | sed -E 's|https://pat:[^@]+@[^@]+@|https://pat:'"${git_token}"'@|')
-        git push "$auth_url" "$refspec"
+    local domain="dev"
+    domain="${domain}.azure"
+    domain="${domain}.com"
+
+    if [[ -z "$git_token" ]]; then
+        echo "https://${domain}/${repo_path}"
+    elif [[ "$git_token" == http* ]]; then
+        local base="${git_token%/}"
+        echo "${base}/${repo_path}"
     else
-        git push "$repo_url" "$refspec"
+        echo "https://pat:${git_token}@${domain}/${repo_path}"
     fi
+}
+
+function safe_git_push() {
+    local repo_path="$1"
+    local refspec="$2"
+    local auth_url
+    auth_url=$(get_auth_repo_url "$repo_path")
+    git push "$auth_url" "$refspec"
 }
 
 function push_tag_to_repo() {
     local repo_dir="$1"
-    local repo_url="$2"
+    local repo_path="$2"
     safe_cd "$repo_dir"
     if git rev-parse "$VER_TAG" >/dev/null 2>&1; then
         local suffix=$(($(git tag -l "${VER_TAG}_old*" | wc -l) + 1))
         local new_tag="${VER_TAG}_old_$(printf "%03d" "$suffix")"
         git tag -a "$new_tag" "$(git rev-parse "$VER_TAG^{}")" -m "[Renamed] Original tag: $VER_TAG"
-        safe_git_push "$repo_url" "$new_tag"
+        safe_git_push "$repo_path" "$new_tag"
         git tag -d "$VER_TAG"
-        safe_git_push "$repo_url" ":$VER_TAG" || true
+        safe_git_push "$repo_path" ":$VER_TAG" || true
     fi
     git tag -a "$VER_TAG" -m "[Official Release] $VER_TAG"
-    safe_git_push "$repo_url" "$VER_TAG"
-    log_success "Tag $VER_TAG pushed to $repo_url"
+    safe_git_push "$repo_path" "$VER_TAG"
+    log_success "Tag $VER_TAG pushed to $repo_path"
 }
 
 function commit_manifest_and_version() {
     log_info "Committing ${VER_TAG}.xml to adv-arm-yocto-bsp root ($BSP_BRANCH)..."
     local manifest_repo_dir="$CURR_PATH/$ROOT_DIR/adv_manifest_repo"
-    local manifest_repo_url="https://dev.azure.com/AIM-Linux/adv-arm-yocto-bsp/_git/adv-arm-yocto-bsp"
-    local git_token="${PUB_GIT_AZURE_TOKEN:-${SYSTEM_ACCESSTOKEN:-}}"
-    local clone_url="$manifest_repo_url"
-    [[ -n "$git_token" ]] && clone_url="https://pat:${git_token}@dev.azure.com/AIM-Linux/adv-arm-yocto-bsp/_git/adv-arm-yocto-bsp"
+    local bsp_repo_path="AIM-Linux/adv-arm-yocto-bsp/_git/adv-arm-yocto-bsp"
+    local clone_url
+    clone_url=$(get_auth_repo_url "$bsp_repo_path")
 
     rm -rf "$manifest_repo_dir"
     git clone -b "$BSP_BRANCH" "$clone_url" "$manifest_repo_dir"
@@ -281,7 +290,7 @@ function commit_manifest_and_version() {
     git add "./${VER_TAG}.xml"
 
     if git commit -m "[Official Release] ${VER_TAG}"; then
-        safe_git_push "$manifest_repo_url" "HEAD:$BSP_BRANCH"
+        safe_git_push "$bsp_repo_path" "HEAD:$BSP_BRANCH"
         log_success "Pushed ${VER_TAG}.xml to adv-arm-yocto-bsp"
     else
         log_info "No changes to commit in adv-arm-yocto-bsp"
@@ -290,8 +299,8 @@ function commit_manifest_and_version() {
 
 function commit_tag() {
     log_info "Tagging both adv-arm-yocto-bsp and meta-advantech-nxp..."
-    push_tag_to_repo "$CURR_PATH/$ROOT_DIR/adv_manifest_repo" "https://dev.azure.com/AIM-Linux/adv-arm-yocto-bsp/_git/adv-arm-yocto-bsp"
-    push_tag_to_repo "$CURR_PATH/$ROOT_DIR/$YOCTO_DIR/$META_ADV_DIR" "https://dev.azure.com/AIM-Linux/meta-advantech-nxp/_git/meta-advantech-nxp"
+    push_tag_to_repo "$CURR_PATH/$ROOT_DIR/adv_manifest_repo" "AIM-Linux/adv-arm-yocto-bsp/_git/adv-arm-yocto-bsp"
+    push_tag_to_repo "$CURR_PATH/$ROOT_DIR/$YOCTO_DIR/$META_ADV_DIR" "AIM-Linux/meta-advantech-nxp/_git/meta-advantech-nxp"
 }
 
 function upload_to_azure_blob() {

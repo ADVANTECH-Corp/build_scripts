@@ -15,8 +15,7 @@ declare -g CHIP_NAME="${CHIP_NAME:-imx8mm}"
 declare -g OS_DISTRO="${OS_DISTRO:-yocto}"
 declare -g KERNEL_VERSION="${VERSION_KERNEL:-${KERNEL_VERSION:-6.6.36}}"
 declare -g SDK_VERSION="${VERSION_SDK:-${SDK_VERSION:-6.0}}"
-declare -g VERSION_TYPE="${VERSION_TYPE:-}"
-declare -g VERSION_FIXED="${VERSION_FIXED:-${REBUILD_LAST_VERSION:-false}}"
+declare -g RELEASE_VERSION="${RELEASE_VERSION:-1.0.}"
 declare -g PROJECT="${PROJECT:-}"
 declare -g PROJECT_LIST="${PROJECT_LIST:-}"
 declare -g YOCTO_DISTRO="${YOCTO_DISTRO:-fsl-imx-xwayland}"
@@ -38,7 +37,6 @@ readonly REQUIRED_VARS=(
     "BSP_URL" "BSP_BRANCH" "BSP_XML"
     "DATE" "STORED"
     "SDK_VERSION" "OS_DISTRO" "CHIP_NAME"
-    "VERSION_TYPE" "VERSION_FIXED"
     "PROJECT" "PROJECT_LIST"
 )
 
@@ -68,18 +66,6 @@ function validate_environment() {
     done
     set -u
     [[ ${#missing_vars[@]} -gt 0 ]] && { log_error "Required variables not set: ${missing_vars[*]}"; return 1; }
-
-    VERSION_TYPE="${VERSION_TYPE,,}"
-    case "$VERSION_TYPE" in
-        "ga"|"beta"|"alpha") log_info "Valid VERSION_TYPE: $VERSION_TYPE" ;;
-        *) log_error "Invalid VERSION_TYPE '$VERSION_TYPE'"; return 1 ;;
-    esac
-
-    VERSION_FIXED="${VERSION_FIXED,,}"
-    case "$VERSION_FIXED" in
-        "true"|"false") log_info "Valid VERSION_FIXED: $VERSION_FIXED" ;;
-        *) log_error "Invalid VERSION_FIXED '$VERSION_FIXED'"; return 1 ;;
-    esac
     log_success "All required environment variables are set"
 }
 
@@ -117,36 +103,27 @@ function get_source_code() {
 }
 
 function get_adv_version() {
-    local version_file="$CURR_PATH/$ROOT_DIR/$YOCTO_DIR/$META_ADV_DIR/version/${PROJECT}"
-    if [[ ! -f "$version_file" ]]; then
-        VERSION_K_LAST="0"; VERSION_M_LAST="0"; VERSION_P_LAST="0"
-        log_info "No previous version file found, starting from 0.0.0"
+    # 从 Azure Pipeline 环境变量 (RELEASE_RELEASENAME / BUILD_BUILDNUMBER 等) 提取 release- 后的数字
+    local pipeline_name="${RELEASE_RELEASENAME:-${BUILD_BUILDNUMBER:-${PIPELINE_NAME:-}}}"
+    local suffix_num=""
+
+    shopt -s nocasematch
+    if [[ "$pipeline_name" =~ release-([0-9]+) ]]; then
+        suffix_num="${BASH_REMATCH[1]}"
+    elif [[ "$pipeline_name" =~ ([0-9]+)$ ]]; then
+        suffix_num="${BASH_REMATCH[1]}"
     else
-        VERSION_K_LAST=$(grep -E '^VERSION_K\s*=' "$version_file" | sed -E 's/.*=\s*([0-9]+).*/\1/' | head -1)
-        VERSION_M_LAST=$(grep -E '^VERSION_M\s*=' "$version_file" | sed -E 's/.*=\s*([0-9]+).*/\1/' | head -1)
-        VERSION_P_LAST=$(grep -E '^VERSION_P\s*=' "$version_file" | sed -E 's/.*=\s*([0-9]+).*/\1/' | head -1)
+        log_warning "Could not extract release suffix from '${pipeline_name}', defaulting to 0"
+        suffix_num="0"
     fi
 
-    case $VERSION_TYPE in
-        "ga")
-            VERSION_K=$([[ "$VERSION_FIXED" == "true" ]] && echo "$VERSION_K_LAST" || echo $((VERSION_K_LAST + 1)))
-            [[ "$VERSION_K" == "0" ]] && VERSION_K="1"
-            VERSION_M="0"; VERSION_P="0"
-            ;;
-        "beta")
-            VERSION_K="$VERSION_K_LAST"
-            VERSION_M=$([[ "$VERSION_FIXED" == "true" ]] && echo "$VERSION_M_LAST" || echo $((VERSION_M_LAST + 1)))
-            [[ "$VERSION_M" == "0" ]] && VERSION_M="1"
-            VERSION_P="0"
-            ;;
-        "alpha")
-            VERSION_K="$VERSION_K_LAST"; VERSION_M="$VERSION_M_LAST"
-            VERSION_P=$([[ "$VERSION_FIXED" == "true" ]] && echo "$VERSION_P_LAST" || echo $((VERSION_P_LAST + 1)))
-            [[ "$VERSION_P" == "0" ]] && VERSION_P="1"
-            ;;
-    esac
-    ADV_VERSION="${VERSION_K}.${VERSION_M}.${VERSION_P}"
-    log_info "New version for ${PROJECT}: $ADV_VERSION"
+    # 确保 RELEASE_VERSION 末尾带点 (如 1.0.)
+    local base_ver="$RELEASE_VERSION"
+    [[ "$base_ver" != *. ]] && base_ver="${base_ver}."
+
+    shopt -u nocasematch
+    ADV_VERSION="${base_ver}${suffix_num}"
+    log_info "Pipeline run: '${pipeline_name}' -> New ADV_VERSION: ${ADV_VERSION}"
 }
 
 function init_global_variable() {
@@ -175,7 +152,7 @@ function generate_oeminfo() {
     cat > "$oem_file" << INNER_EOF
 [General]
 Manufacturer: Advantech, Inc.
-Support_URL:  ://advantech.com
+Support_URL:  https://advantech.com
 
 [AIM_Linux_Release]
 Platform_Name:     NXP
@@ -257,43 +234,64 @@ function copy_manifest_to_storage() {
 }
 
 function safe_git_push() {
-    local remote_server="$1"
+    local repo_url="$1"
     local refspec="$2"
     local git_token="${PUB_GIT_AZURE_TOKEN:-${SYSTEM_ACCESSTOKEN:-}}"
     if [[ -n "$git_token" ]]; then
-        local b64_token=$(printf ":%s" "$git_token" | base64 -w 0)
-        git -c http.extraheader="AUTHORIZATION: Basic ${b64_token}" push "$remote_server" "$refspec"
+        # 将 Token 安全嵌入 https://pat:<token>@dev.azure.com/...
+        local auth_url="${repo_url/https:\/\//https:\/\/pat:${git_token}@}"
+        # 去掉可能存在的旧用户名前缀 (如 AIM-Linux@)
+        auth_url=$(echo "$auth_url" | sed -E 's|https://pat:[^@]+@[^@]+@|https://pat:'"${git_token}"'@|')
+        git push "$auth_url" "$refspec"
     else
-        git push "$remote_server" "$refspec"
+        git push "$repo_url" "$refspec"
     fi
 }
 
-function commit_manifest_and_version() {
-    safe_cd "$CURR_PATH/$ROOT_DIR/$YOCTO_DIR/$META_ADV_DIR"
-    if [[ "${VERSION_FIXED}" == "false" ]]; then
-        mkdir -p version
-        printf "VERSION_K = %s\nVERSION_M = %s\nVERSION_P = %s\n" "$VERSION_K" "$VERSION_M" "$VERSION_P" > "version/${PROJECT}"
-        git add "version/${PROJECT}"
-    fi
-    local remote_server=$(git remote -v | grep push | awk '{print $1}' | head -1)
-    if git commit -m "[Official Release] ${VER_TAG}"; then
-        safe_git_push "$remote_server" "HEAD:$BSP_BRANCH"
-    fi
-}
-
-function commit_tag() {
-    safe_cd "$CURR_PATH/$ROOT_DIR/$YOCTO_DIR/$META_ADV_DIR"
-    local remote_server=$(git remote -v | grep push | awk '{print $1}' | head -1)
+function push_tag_to_repo() {
+    local repo_dir="$1"
+    local repo_url="$2"
+    safe_cd "$repo_dir"
     if git rev-parse "$VER_TAG" >/dev/null 2>&1; then
         local suffix=$(($(git tag -l "${VER_TAG}_old*" | wc -l) + 1))
         local new_tag="${VER_TAG}_old_$(printf "%03d" "$suffix")"
         git tag -a "$new_tag" "$(git rev-parse "$VER_TAG^{}")" -m "[Renamed] Original tag: $VER_TAG"
-        safe_git_push "$remote_server" "$new_tag"
+        safe_git_push "$repo_url" "$new_tag"
         git tag -d "$VER_TAG"
-        safe_git_push "$remote_server" ":$VER_TAG" || true
+        safe_git_push "$repo_url" ":$VER_TAG" || true
     fi
     git tag -a "$VER_TAG" -m "[Official Release] $VER_TAG"
-    safe_git_push "$remote_server" "$VER_TAG"
+    safe_git_push "$repo_url" "$VER_TAG"
+    log_success "Tag $VER_TAG pushed to $repo_url"
+}
+
+function commit_manifest_and_version() {
+    log_info "Committing ${VER_TAG}.xml to adv-arm-yocto-bsp root ($BSP_BRANCH)..."
+    local manifest_repo_dir="$CURR_PATH/$ROOT_DIR/adv_manifest_repo"
+    local manifest_repo_url="https://dev.azure.com/AIM-Linux/adv-arm-yocto-bsp/_git/adv-arm-yocto-bsp"
+    local git_token="${PUB_GIT_AZURE_TOKEN:-${SYSTEM_ACCESSTOKEN:-}}"
+    local clone_url="$manifest_repo_url"
+    [[ -n "$git_token" ]] && clone_url="https://pat:${git_token}@dev.azure.com/AIM-Linux/adv-arm-yocto-bsp/_git/adv-arm-yocto-bsp"
+
+    rm -rf "$manifest_repo_dir"
+    git clone -b "$BSP_BRANCH" "$clone_url" "$manifest_repo_dir"
+    safe_cd "$manifest_repo_dir"
+
+    cp "$OUTPUT_DIR/${PROJECT}/others/${VER_TAG}_manifest.xml" "./${VER_TAG}.xml"
+    git add "./${VER_TAG}.xml"
+
+    if git commit -m "[Official Release] ${VER_TAG}"; then
+        safe_git_push "$manifest_repo_url" "HEAD:$BSP_BRANCH"
+        log_success "Pushed ${VER_TAG}.xml to adv-arm-yocto-bsp"
+    else
+        log_info "No changes to commit in adv-arm-yocto-bsp"
+    fi
+}
+
+function commit_tag() {
+    log_info "Tagging both adv-arm-yocto-bsp and meta-advantech-nxp..."
+    push_tag_to_repo "$CURR_PATH/$ROOT_DIR/adv_manifest_repo" "https://dev.azure.com/AIM-Linux/adv-arm-yocto-bsp/_git/adv-arm-yocto-bsp"
+    push_tag_to_repo "$CURR_PATH/$ROOT_DIR/$YOCTO_DIR/$META_ADV_DIR" "https://dev.azure.com/AIM-Linux/meta-advantech-nxp/_git/meta-advantech-nxp"
 }
 
 function upload_to_azure_blob() {

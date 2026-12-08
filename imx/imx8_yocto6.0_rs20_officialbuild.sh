@@ -20,6 +20,7 @@ declare -g PROJECT="${PROJECT:-}"
 declare -g PROJECT_LIST="${PROJECT_LIST:-}"
 declare -g YOCTO_DISTRO="${YOCTO_DISTRO:-fsl-imx-xwayland}"
 declare -g YOCTO_IMAGE="${YOCTO_IMAGE:-imx-image-full}"
+declare -g ENABLE_SPDX="${ENABLE_SPDX:-false}"
 
 declare -g VERSION_K="" VERSION_M="" VERSION_P=""
 declare -g VERSION_K_LAST="" VERSION_M_LAST="" VERSION_P_LAST=""
@@ -66,6 +67,11 @@ function validate_environment() {
     done
     set -u
     [[ ${#missing_vars[@]} -gt 0 ]] && { log_error "Required variables not set: ${missing_vars[*]}"; return 1; }
+    ENABLE_SPDX="${ENABLE_SPDX,,}"
+    case "$ENABLE_SPDX" in
+        "true"|"false") log_info "Valid ENABLE_SPDX: $ENABLE_SPDX" ;;
+        *) log_error "Invalid ENABLE_SPDX '$ENABLE_SPDX'. Must be 'true' or 'false'"; return 1 ;;
+    esac
     log_success "All required environment variables are set"
 }
 
@@ -137,7 +143,7 @@ function init_global_variable() {
 }
 
 function dump_global_variable() {
-    log_info "Build Configuration: MACHINE=$MACHINE_NAME, VER_TAG=$VER_TAG, OUTPUT_DIR=$OUTPUT_DIR"
+    log_info "Build Configuration: MACHINE=$MACHINE_NAME, VER_TAG=$VER_TAG, OUTPUT_DIR=$OUTPUT_DIR, ENABLE_SPDX=$ENABLE_SPDX"
 }
 
 function create_output_dir() {
@@ -189,6 +195,16 @@ function build_linux_images() {
         echo "ADV_IMAGE_VERSION = \"V${SDK_VERSION}.${ADV_VERSION}\"" >> conf/local.conf
     else
         sed -i "s/^ADV_IMAGE_VERSION.*/ADV_IMAGE_VERSION = \"V${SDK_VERSION}.${ADV_VERSION}\"/" conf/local.conf
+    fi
+
+    if [[ "$ENABLE_SPDX" == "false" ]]; then
+        log_info "ENABLE_SPDX is false, disabling create-spdx / SBOM generation..."
+        if ! grep -q "create-spdx" conf/local.conf; then
+            echo 'INHERIT:remove = "create-spdx create-spdx-2.2 create-spdx-3.0"' >> conf/local.conf
+        fi
+    else
+        log_info "ENABLE_SPDX is true, keeping default Yocto SPDX/SBOM behavior"
+        sed -i '/INHERIT:remove.*create-spdx/d' conf/local.conf
     fi
 
     bitbake "$YOCTO_IMAGE"

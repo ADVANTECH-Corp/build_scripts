@@ -15,7 +15,7 @@ declare -g CHIP_NAME="${CHIP_NAME:-imx8mm}"
 declare -g OS_DISTRO="${OS_DISTRO:-yocto}"
 declare -g KERNEL_VERSION="${VERSION_KERNEL:-${KERNEL_VERSION:-6.6.36}}"
 declare -g SDK_VERSION="${VERSION_SDK:-${SDK_VERSION:-6.0}}"
-declare -g RELEASE_VERSION="${RELEASE_VERSION:-1.0.}"
+declare -g RELEASE_VERSION="${RELEASE_VERSION:-1.0.0}"
 declare -g PROJECT="${PROJECT:-}"
 declare -g PROJECT_LIST="${PROJECT_LIST:-}"
 declare -g YOCTO_DISTRO="${YOCTO_DISTRO:-fsl-imx-xwayland}"
@@ -109,27 +109,12 @@ function get_source_code() {
 }
 
 function get_adv_version() {
-    # 从 Azure Pipeline 环境变量 (RELEASE_RELEASENAME / BUILD_BUILDNUMBER 等) 提取 release- 后的数字
-    local pipeline_name="${RELEASE_RELEASENAME:-${BUILD_BUILDNUMBER:-${PIPELINE_NAME:-}}}"
-    local suffix_num=""
-
-    shopt -s nocasematch
-    if [[ "$pipeline_name" =~ release-([0-9]+) ]]; then
-        suffix_num="${BASH_REMATCH[1]}"
-    elif [[ "$pipeline_name" =~ ([0-9]+)$ ]]; then
-        suffix_num="${BASH_REMATCH[1]}"
-    else
-        log_warning "Could not extract release suffix from '${pipeline_name}', defaulting to 0"
-        suffix_num="0"
-    fi
-
-    # 确保 RELEASE_VERSION 末尾带点 (如 1.0.)
-    local base_ver="$RELEASE_VERSION"
-    [[ "$base_ver" != *. ]] && base_ver="${base_ver}."
-
-    shopt -u nocasematch
-    ADV_VERSION="${base_ver}${suffix_num}"
-    log_info "Pipeline run: '${pipeline_name}' -> New ADV_VERSION: ${ADV_VERSION}"
+    # 直接使用外部传入的 RELEASE_VERSION（未传入则默认 1.0.0，自动剥离前缀 v/V）
+    local ver="${RELEASE_VERSION#[vV]}"
+    # 若外部 $VERSION_NUMBER 为空导致传入的是 "1.0."，自动补 0 避免格式非法
+    [[ "$ver" == *. ]] && ver="${ver}0"
+    ADV_VERSION="$ver"
+    log_info "Using RELEASE_VERSION -> ADV_VERSION: ${ADV_VERSION}"
 }
 
 function init_global_variable() {

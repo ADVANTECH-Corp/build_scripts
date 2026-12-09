@@ -133,7 +133,7 @@ function dump_global_variable() {
 
 function create_output_dir() {
     safe_cd "$CURR_PATH"
-    mkdir -p "$OUTPUT_DIR/${PROJECT}/image" "$OUTPUT_DIR/${PROJECT}/others"
+    mkdir -p "$OUTPUT_DIR/${PROJECT}/image" "$OUTPUT_DIR/${PROJECT}/bsp" "$OUTPUT_DIR/${PROJECT}/others"
 }
 
 function generate_oeminfo() {
@@ -202,7 +202,12 @@ function generate_md5() {
 
 function prepare_image_package() {
     safe_cd "$CURR_PATH"
-    local deploy_dir="$CURR_PATH/$ROOT_DIR/$YOCTO_DIR/build_${PROJECT}/tmp/deploy/images/$MACHINE_NAME"
+    local yocto_build="$CURR_PATH/$ROOT_DIR/$YOCTO_DIR/build_${PROJECT}"
+    local deploy_dir="$yocto_build/tmp/deploy/images/$MACHINE_NAME"
+    local base_prefix="${VER_TAG}_${RAM_SIZE}_${STORAGE}_${DATE}"
+    local no_ram_prefix="${VER_TAG}_${STORAGE}_${DATE}"
+
+    # 1. [image/] 主镜像 (.wic.zst / .wic) + .wic.bmap
     local img_file
     img_file=$(find -L "$deploy_dir" -maxdepth 1 -type f \( -name "${YOCTO_IMAGE}-${MACHINE_NAME}*.wic.zst" -o -name "${YOCTO_IMAGE}-${MACHINE_NAME}*.wic.bz2" -o -name "${YOCTO_IMAGE}-${MACHINE_NAME}*.wic" \) | head -n 1)
 
@@ -213,25 +218,126 @@ function prepare_image_package() {
         log_info "Found deployed image: $img_file -> $target_name"
         cp -L "$img_file" "$VER_IMAGE/$target_name"
         generate_md5 "$VER_IMAGE/$target_name"
+
+        local bmap_file
+        bmap_file=$(find -L "$deploy_dir" -maxdepth 1 -type f -name "${YOCTO_IMAGE}-${MACHINE_NAME}*.wic.bmap" | head -n 1)
+        if [[ -n "$bmap_file" && -f "$bmap_file" ]]; then
+            cp -L "$bmap_file" "$VER_IMAGE/${VER_IMAGE_WIC}.bmap"
+            generate_md5 "$VER_IMAGE/${VER_IMAGE_WIC}.bmap"
+        fi
     else
         log_error "Deployed Yocto image not found in $deploy_dir"
         return 1
     fi
-
     tar czf "${VER_IMAGE}.tgz" "$VER_IMAGE"
     generate_md5 "${VER_IMAGE}.tgz"
+
+    # 2. [bsp/] 打包已打好补丁的 Kernel 与 U-Boot 源码（兼容 Yocto 6.0 路径）
+    local bsp_src_pkg="${no_ram_prefix}_bsp"
+    rm -rf "$bsp_src_pkg" && mkdir -p "$bsp_src_pkg"
+    local ksrc_dir="$yocto_build/tmp/work-shared/${MACHINE_NAME}/kernel-source"
+    [[ ! -d "$ksrc_dir" ]] && ksrc_dir=$(find "$yocto_build/tmp/work" -maxdepth 4 -type d \( -name "git" -o -name "source" \) -path "*linux-imx*" | head -n 1)
+    local usrc_dir
+    usrc_dir=$(find "$yocto_build/tmp/work" -maxdepth 4 -type d \( -name "git" -o -name "source" \) -path "*u-boot-imx*" | head -n 1)
+
+    if [[ -n "$ksrc_dir" && -d "$ksrc_dir" ]]; then
+        log_info "Archiving Linux kernel source from $ksrc_dir..."
+        tar --exclude=".git" -czf "$bsp_src_pkg/linux-imx.tgz" -C "$(dirname "$ksrc_dir")" "$(basename "$ksrc_dir")"
+    fi
+    if [[ -n "$usrc_dir" && -d "$usrc_dir" ]]; then
+        log_info "Archiving U-Boot source from $usrc_dir..."
+        tar --exclude=".git" -czf "$bsp_src_pkg/u-boot-imx.tgz" -C "$(dirname "$usrc_dir")" "$(basename "$usrc_dir")"
+    fi
+    if [[ -n "$(ls -A "$bsp_src_pkg" 2>/dev/null)" ]]; then
+        tar czf "${bsp_src_pkg}.tgz" "$bsp_src_pkg"
+        generate_md5 "${bsp_src_pkg}.tgz"
+    fi
+    rm -rf "$bsp_src_pkg"
+
+    # 3. [others/] 独立 U-Boot 烧录文件 (imx-boot)
+    local boot_pkg="${base_prefix}_imx-boot"
+    rm -rf "$boot_pkg" && mkdir -p "$boot_pkg"
+    if compgen -G "$deploy_dir/imx-boot-${MACHINE_NAME}*" > /dev/null; then
+        cp -L "$deploy_dir"/imx-boot-${MACHINE_NAME}* "$boot_pkg/"
+        tar czf "${boot_pkg}.tgz" "$boot_pkg"
+        generate_md5 "${boot_pkg}.tgz"
+    fi
+    rm -rf "$boot_pkg"
+
+    # 4. [others/] 独立 Kernel Image 与设备树 (.dtb)
+    local dtb_pkg="${base_prefix}_kernel_dtb"
+    rm -rf "$dtb_pkg" && mkdir -p "$dtb_pkg"
+    [[ -e "$deploy_dir/Image" ]] && cp -L "$deploy_dir/Image" "$dtb_pkg/"
+    if compgen -G "$deploy_dir/*ebcrs20*.dtb" > /dev/null; then
+        cp -L "$deploy_dir"/*ebcrs20*.dtb "$dtb_pkg/"
+    elif compgen -G "$deploy_dir/*.dtb" > /dev/null; then
+        cp -L "$deploy_dir"/*.dtb "$dtb_pkg/"
+    fi
+    if [[ -n "$(ls -A "$dtb_pkg" 2>/dev/null)" ]]; then
+        tar czf "${dtb_pkg}.tgz" "$dtb_pkg"
+        generate_md5 "${dtb_pkg}.tgz"
+    fi
+    rm -rf "$dtb_pkg"
+
+    # 5. [others/] 内核模块包 (modules)
+    local mod_file
+    mod_file=$(find -L "$deploy_dir" -maxdepth 1 -type f -name "modules-${MACHINE_NAME}*.tgz" | head -n 1)
+    if [[ -n "$mod_file" && -f "$mod_file" ]]; then
+        local mod_target="${no_ram_prefix}_modules.tgz"
+        cp -L "$mod_file" "$mod_target"
+        generate_md5 "$mod_target"
+    fi
 }
 
 function copy_image_to_storage() {
     safe_cd "$CURR_PATH"
+    local base_prefix="${VER_TAG}_${RAM_SIZE}_${STORAGE}_${DATE}"
+    local no_ram_prefix="${VER_TAG}_${STORAGE}_${DATE}"
+
+    # 1. 主镜像 -> image/
     mv -f "${VER_IMAGE}.tgz" "${VER_IMAGE}.tgz.md5" "$OUTPUT_DIR/${PROJECT}/image/"
     rm -rf "$VER_IMAGE"
-    log_success "Images copied to storage"
+
+    # 2. BSP 源码 -> bsp/
+    if [[ -f "${no_ram_prefix}_bsp.tgz" ]]; then
+        mv -f "${no_ram_prefix}_bsp.tgz" "${no_ram_prefix}_bsp.tgz.md5" "$OUTPUT_DIR/${PROJECT}/bsp/"
+    fi
+
+    # 3. 散件 (imx-boot, kernel_dtb, modules) -> others/
+    for extra_pkg in "${base_prefix}_imx-boot.tgz" "${base_prefix}_kernel_dtb.tgz" "${no_ram_prefix}_modules.tgz"; do
+        if [[ -f "$extra_pkg" ]]; then
+            mv -f "$extra_pkg" "${extra_pkg}.md5" "$OUTPUT_DIR/${PROJECT}/others/"
+        fi
+    done
+
+    # 4. 同级根目录生成版本摘要 CSV（对齐参考脚本规范）
+    local img_tgz="$OUTPUT_DIR/${PROJECT}/image/${VER_IMAGE}.tgz"
+    local csv_file="$OUTPUT_DIR/${PROJECT}/${base_prefix}.img.csv"
+    local md5_val=$(cat "${img_tgz}.md5" 2>/dev/null || echo "N/A")
+    local size_byte=$(stat -c%s "$img_tgz" 2>/dev/null || echo "0")
+    local size_human=$(du -h "$img_tgz" 2>/dev/null | cut -f1 || echo "0")
+    local meta_hash=$(cd "$CURR_PATH/$ROOT_DIR/$YOCTO_DIR/$META_ADV_DIR" && git rev-parse --short HEAD 2>/dev/null || echo "N/A")
+
+    cat > "$csv_file" << CSV_EOF
+ESSD Software/OS Update News
+OS, Yocto ${SDK_VERSION} (${OS_DISTRO})
+Part Number, ${PROJECT}
+Date, ${DATE}
+TAG, ${VER_TAG}
+Tested Platform, ${MACHINE_NAME}
+MD5 Checksum, TGZ: ${md5_val}
+Image Size, ${size_human}B (${size_byte} bytes)
+meta-advantech-nxp, ${meta_hash}
+CSV_EOF
+    generate_md5 "$csv_file"
+
+    log_success "All packages, CSV summary organized into image/, bsp/, and others/"
 }
 
 function copy_manifest_to_storage() {
     safe_cd "$CURR_PATH/$ROOT_DIR/$YOCTO_DIR"
-    repo manifest -r -o "$OUTPUT_DIR/${PROJECT}/others/${VER_TAG}_manifest.xml"
+    # 与 image/、bsp/、others/ 同级存放 ${VER_TAG}.xml（对齐参考脚本命名）
+    repo manifest -r -o "$OUTPUT_DIR/${PROJECT}/${VER_TAG}.xml"
 }
 
 function get_auth_repo_url() {
@@ -287,7 +393,7 @@ function commit_manifest_and_version() {
     git clone -b "$BSP_BRANCH" "$clone_url" "$manifest_repo_dir"
     safe_cd "$manifest_repo_dir"
 
-    cp "$OUTPUT_DIR/${PROJECT}/others/${VER_TAG}_manifest.xml" "./${VER_TAG}.xml"
+    cp "$OUTPUT_DIR/${PROJECT}/${VER_TAG}.xml" "./${VER_TAG}.xml"
     git add "./${VER_TAG}.xml"
 
     if git commit -m "[Official Release] ${VER_TAG}"; then

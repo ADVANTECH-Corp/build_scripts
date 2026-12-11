@@ -232,21 +232,33 @@ function prepare_image_package() {
     tar czf "${VER_IMAGE}.tgz" "$VER_IMAGE"
     generate_md5 "${VER_IMAGE}.tgz"
 
-    # 2. [bsp/] 打包已打好补丁的 Kernel 与 U-Boot 源码（兼容 Yocto 6.0 路径）
+    # 2. [bsp/] 打包已打好补丁的 Kernel 与 U-Boot 源码（兼容 Yocto 6.0 sources/、git/、source/ 目录结构）
     local bsp_src_pkg="${no_ram_prefix}_bsp"
     rm -rf "$bsp_src_pkg" && mkdir -p "$bsp_src_pkg"
+
+    local work_mach_dir="$yocto_build/tmp/work/${MACHINE_NAME}-poky-linux"
     local ksrc_dir="$yocto_build/tmp/work-shared/${MACHINE_NAME}/kernel-source"
-    [[ ! -d "$ksrc_dir" ]] && ksrc_dir=$(find "$yocto_build/tmp/work" -maxdepth 4 -type d \( -name "git" -o -name "source" \) -path "*linux-imx*" | head -n 1)
-    local usrc_dir
-    usrc_dir=$(find "$yocto_build/tmp/work" -maxdepth 4 -type d \( -name "git" -o -name "source" \) -path "*u-boot-imx*" | head -n 1)
+    if [[ ! -d "$ksrc_dir" ]] && compgen -G "$work_mach_dir/linux-*" > /dev/null; then
+        ksrc_dir=$(find "$work_mach_dir"/linux-* -maxdepth 4 -type f -name "Kbuild" ! -path "*/recipe-sysroot*" -exec dirname {} \; -quit 2>/dev/null || true)
+    fi
+
+    local usrc_dir=""
+    if compgen -G "$work_mach_dir/u-boot-*" > /dev/null; then
+        usrc_dir=$(find "$work_mach_dir"/u-boot-* -maxdepth 4 -type f -name "Kbuild" ! -path "*/recipe-sysroot*" -exec dirname {} \; -quit 2>/dev/null || true)
+    fi
 
     if [[ -n "$ksrc_dir" && -d "$ksrc_dir" ]]; then
         log_info "Archiving Linux kernel source from $ksrc_dir..."
         tar --exclude=".git" -czf "$bsp_src_pkg/linux-imx.tgz" -C "$(dirname "$ksrc_dir")" "$(basename "$ksrc_dir")"
+    else
+        log_warning "Linux kernel source directory not found in $yocto_build/tmp/work!"
     fi
+
     if [[ -n "$usrc_dir" && -d "$usrc_dir" ]]; then
         log_info "Archiving U-Boot source from $usrc_dir..."
         tar --exclude=".git" -czf "$bsp_src_pkg/u-boot-imx.tgz" -C "$(dirname "$usrc_dir")" "$(basename "$usrc_dir")"
+    else
+        log_warning "U-Boot source directory not found in $yocto_build/tmp/work!"
     fi
     if [[ -n "$(ls -A "$bsp_src_pkg" 2>/dev/null)" ]]; then
         tar czf "${bsp_src_pkg}.tgz" "$bsp_src_pkg"
@@ -268,10 +280,16 @@ function prepare_image_package() {
     local dtb_pkg="${base_prefix}_kernel_dtb"
     rm -rf "$dtb_pkg" && mkdir -p "$dtb_pkg"
     [[ -e "$deploy_dir/Image" ]] && cp -L "$deploy_dir/Image" "$dtb_pkg/"
-    if compgen -G "$deploy_dir/*ebcrs20*.dtb" > /dev/null; then
-        cp -L "$deploy_dir"/*ebcrs20*.dtb "$dtb_pkg/"
-    elif compgen -G "$deploy_dir/*.dtb" > /dev/null; then
-        cp -L "$deploy_dir"/*.dtb "$dtb_pkg/"
+    if compgen -G "$deploy_dir/*.dtb" > /dev/null; then
+        for dtb_item in "$deploy_dir"/*.dtb; do
+            # 跳过带时间戳的重复副本，保留标准短名 .dtb（并解引用软链接）
+            [[ "$(basename "$dtb_item")" =~ -[0-9]{14}\.dtb$ ]] && continue
+            [[ "$(basename "$dtb_item")" == *"-${MACHINE_NAME}.dtb" ]] && continue
+            cp -L "$dtb_item" "$dtb_pkg/"
+        done
+        log_info "Packaged DTBs: $(ls -1 "$dtb_pkg"/*.dtb 2>/dev/null | xargs -r -n1 basename | tr '\n' ' ')"
+    else
+        log_warning "No .dtb files found in $deploy_dir"
     fi
     if [[ -n "$(ls -A "$dtb_pkg" 2>/dev/null)" ]]; then
         tar czf "${dtb_pkg}.tgz" "$dtb_pkg"

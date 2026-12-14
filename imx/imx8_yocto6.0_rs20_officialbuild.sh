@@ -192,6 +192,10 @@ function build_linux_images() {
         sed -i '/INHERIT:remove.*create-spdx/d' conf/local.conf
     fi
 
+    if ! grep -q "RM_WORK_EXCLUDE" conf/local.conf; then
+        echo 'RM_WORK_EXCLUDE += "u-boot-imx linux-imx"' >> conf/local.conf
+    fi
+
     bitbake "$YOCTO_IMAGE"
     log_success "Yocto build completed in $(($(date +%s) - start_time)) seconds"
 }

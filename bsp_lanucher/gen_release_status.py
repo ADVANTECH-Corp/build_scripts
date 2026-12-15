@@ -107,6 +107,7 @@ def latest_official_tag(repo, branch, belongs):
     """Nearest tag reachable from origin/<branch> for which belongs(tag) holds; None if there is none.
 
     Defined by commit ancestry rather than by version number, so it follows whatever tag naming is used.
+    Only when several such tags sit on that nearest commit does the version decide: the highest wins.
     """
     ref = f"refs/remotes/origin/{branch}"
     if not git_ok(repo, "rev-parse", "--verify", "--quiet", ref):
@@ -116,7 +117,11 @@ def latest_official_tag(repo, branch, belongs):
     if not tags:
         return None
     # tag names cannot contain glob characters, so each one matches only itself
-    return git(repo, "describe", "--tags", "--abbrev=0", *(f"--match={t}" for t in tags), ref).strip()
+    nearest = git(repo, "describe", "--tags", "--abbrev=0", *(f"--match={t}" for t in tags), ref).strip()
+    # A branch left out of a release gets that release's tag on the same commit, and describe does not
+    # choose among tags on one commit by version; compare the version part (v<version>_<branch>), then the name
+    same_commit = set(git(repo, "tag", "--points-at", f"refs/tags/{nearest}^{{commit}}").split()) & set(tags)
+    return max(same_commit or {nearest}, key=lambda t: (version_key(t[1:].split("_", 1)[0]), t))
 
 
 def load_config(repo, rev):

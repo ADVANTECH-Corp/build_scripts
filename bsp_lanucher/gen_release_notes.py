@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Generate BSP Launcher release notes: compare the previous official release with a daily snapshot.
+"""Generate BSP Launcher release notes: compare the previous official release with this one.
 
-With --version (officialbuild): release notes of that official release.
-Without --version (dailybuild): preview of the unreleased changes since the latest official release.
+Both sides are official tags, because a release moves only the selected branches and images:
+  - previous: v<prev>_main (configuration.json) and v<prev>_<branch> of each platform repo
+  - with --version (officialbuild): v<version>_main and v<version>_<branch>, the tags this release creates;
+    a branch left out of the release has both tags on one commit, so it does not show up
+  - without --version: preview of the daily snapshot (develop) against the latest official release
 
 Both BSP Images and Launcher Scripts are mapped to {key: fingerprint} and compared by the same diff:
   - BSP Images      : key = (platform, osDistro, product, version)
@@ -23,6 +26,7 @@ from pathlib import Path
 
 CONFIG_REPO = "AIM_Linux_BSP_Launcher"
 CONFIG_BRANCH = "main_develop"
+OFFICIAL_BRANCH = CONFIG_BRANCH.removesuffix("_develop")
 CONFIG_FILE = "configuration.json"
 STATUS_ORDER = {"+": 0, "~": 1, "-": 2}
 SEPARATOR = "-" * 66
@@ -45,14 +49,16 @@ def sha1(text):
 def read_snapshot(csv_path):
     """daily CSV -> {(platform, develop_branch): commit}"""
     with open(csv_path, newline="") as f:
-        return {(r[0], r[1]): r[2] for r in csv.reader(f)
-                if len(r) >= 3 and r[1].endswith("_develop")}
+        snapshot = {(r[0], r[1]): r[2] for r in csv.reader(f) if len(r) >= 3 and r[1].endswith("_develop")}
+    if not all(re.fullmatch(r"[0-9a-f]{40}", c) for c in snapshot.values()):
+        sys.exit(f"[ERROR] {csv_path}: a develop row has no full commit hash")
+    return snapshot
 
 
 def find_prev_version(repo, current=None):
-    """Highest remote v*_main_develop tag version lower than the current version (any version if None)"""
-    pattern = re.compile(rf"refs/tags/v([\d.]+)_{CONFIG_BRANCH}$")
-    out = git(repo, "ls-remote", "--tags", "origin", f"v*_{CONFIG_BRANCH}")
+    """Highest remote v*_main tag version lower than the current version (any version if None)"""
+    pattern = re.compile(rf"refs/tags/v(\d+\.\d+\.\d+)_{OFFICIAL_BRANCH}$")
+    out = git(repo, "ls-remote", "--tags", "origin", f"v*_{OFFICIAL_BRANCH}")
     versions = [m.group(1) for line in out.splitlines() if (m := pattern.search(line))]
     limit = version_key(current) if current else (float("inf"),)
     older = [v for v in versions if version_key(v) < limit]
@@ -92,12 +98,14 @@ def scripts_map_new(workdir, snapshot):
             for (p, b), c in snapshot.items()}
 
 
-def scripts_map_old(workdir, platforms, prev):
-    prefix = f"v{prev}_"
-    return {(p, tag[len(prefix):].removesuffix("_develop")): tree_fingerprint(workdir / p, tag + "^{commit}")
+def scripts_map_tags(workdir, platforms, version):
+    """{(platform, official branch): fingerprint} of the v<version>_<branch> official tags"""
+    prefix = f"v{version}_"
+    # listed whole and filtered here: a for-each-ref pattern's * does not cross the "/" of a branch like a/b
+    return {(p, tag[len(prefix):]): tree_fingerprint(workdir / p, f"refs/tags/{tag}^{{commit}}")
             for p in platforms
-            for tag in git(workdir / p, "for-each-ref", "--format=%(refname:short)",
-                           f"refs/tags/{prefix}*_develop").split()}
+            for tag in git(workdir / p, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/tags/").split()
+            if tag.startswith(prefix) and not tag.endswith("_develop")}
 
 
 # ========== Diff and output ==========
@@ -151,10 +159,14 @@ def main(argv=None):
         for p in platforms:
             fetch_prev_tags(workdir / p, prev)
 
-    config_new = config_map(load_config(config_repo, snapshot[(CONFIG_REPO, CONFIG_BRANCH)]))
-    config_old = config_map(load_config(config_repo, f"v{prev}_{CONFIG_BRANCH}")) if prev else {}
-    scripts_new = scripts_map_new(workdir, snapshot)
-    scripts_old = scripts_map_old(workdir, platforms, prev) if prev else {}
+    if args.version:
+        config_new = config_map(load_config(config_repo, f"v{args.version}_{OFFICIAL_BRANCH}"))
+        scripts_new = scripts_map_tags(workdir, platforms, args.version)
+    else:
+        config_new = config_map(load_config(config_repo, snapshot[(CONFIG_REPO, CONFIG_BRANCH)]))
+        scripts_new = scripts_map_new(workdir, snapshot)
+    config_old = config_map(load_config(config_repo, f"v{prev}_{OFFICIAL_BRANCH}")) if prev else {}
+    scripts_old = scripts_map_tags(workdir, platforms, prev) if prev else {}
 
     lines = [
         SEPARATOR,

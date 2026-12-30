@@ -144,3 +144,17 @@ if [ "$AOM5841A1" == "true" ]; then
 	./rk_all_linux_risc_officialbuild.sh
 fi
 
+#rk3572_projects
+if [ "$RSB5810A1" == "true" ]; then
+	PROJECT_LIST="$PROJECT_LIST RSB5810"
+	PROJECT="rsb5810a1"
+	BOARD_CONFIG="rk3572_rsb5810a1_defconfig"
+	RT_PATCH="false"
+
+	export PROJECT_LIST
+	export PROJECT
+	export BOARD_CONFIG
+	export RT_PATCH
+	./rk_all_linux_risc_officialbuild.sh
+fi
+
